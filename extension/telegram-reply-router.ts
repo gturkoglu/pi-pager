@@ -57,10 +57,11 @@ export default function (pi: ExtensionAPI) {
 	let pendingNotifyTimer: NodeJS.Timeout | null = null;
 
 	// Status bar state
-	let currentCtx: { ui: { setStatus: (key: string, text: string | undefined) => void; theme: { fg: (color: string, text: string) => string } }; hasUI: boolean } | null = null;
+	let currentCtx: { ui: { setStatus: (key: string, text: string | undefined) => void; notify: (message: string, type: "info" | "warning" | "error") => void; theme: { fg: (color: string, text: string) => string } }; hasUI: boolean } | null = null;
 	let isConnected = false;
+	let lastErrorNotifyAt = 0;
 
-	function updateStatus(status: "connected" | "disconnected" | "error" | "receiving") {
+	function updateStatus(status: "connected" | "disconnected" | "error" | "receiving", showNotify = false) {
 		if (!currentCtx?.hasUI) return;
 		const { ui } = currentCtx;
 		const theme = ui.theme;
@@ -77,6 +78,11 @@ export default function (pi: ExtensionAPI) {
 			case "error":
 				isConnected = false;
 				ui.setStatus("telegram", theme.fg("error", "📱 Telegram (error)"));
+				// Rate-limit error notifications (max once per 30 seconds)
+				if (showNotify && Date.now() - lastErrorNotifyAt > 30000) {
+					lastErrorNotifyAt = Date.now();
+					ui.notify("Telegram router unreachable", "warning");
+				}
 				break;
 			case "receiving":
 				ui.setStatus("telegram", theme.fg("accent", "📱 Telegram ←"));
@@ -169,7 +175,7 @@ export default function (pi: ExtensionAPI) {
 			await postJson(`${ROUTER_BASE}/register`, { sessionKey, callbackUrl, label });
 			updateStatus("connected");
 		} catch {
-			updateStatus("error");
+			updateStatus("error", true);
 		}
 	});
 
@@ -217,7 +223,7 @@ export default function (pi: ExtensionAPI) {
 				await postJson(`${ROUTER_BASE}/notify`, payload);
 				// Keep connected status (notification sent successfully)
 			} catch {
-				updateStatus("error");
+				updateStatus("error", true);
 			}
 		}, delay);
 	});
