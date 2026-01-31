@@ -11,6 +11,14 @@ Telegram integration for [pi coding agent](https://github.com/badlogic/pi-mono).
 1. **Extension** - Runs inside pi, registers the session with the router, sends notifications when agent finishes
 2. **Router** - Standalone service that bridges Telegram and pi sessions, handles message routing
 
+## Features
+
+- 📱 **Status bar indicator** - Shows connection state in pi footer
+- 💬 **Bidirectional messaging** - Send and receive messages via Telegram
+- ✂️ **Long message splitting** - Automatically splits messages exceeding Telegram's 4096 char limit
+- ⌨️ **Typing indicator** - Shows "typing..." in Telegram while agent is working
+- 🎛️ **Commands** - Control Telegram integration from within pi
+
 ## Setup
 
 ### 1. Create a Telegram Bot
@@ -61,6 +69,23 @@ Once both router and extension are running:
 - **Steering** → Prefix with `!` to send a steering message (interrupts current work)
 - **Follow-up** → Normal replies queue as follow-up messages
 
+### Commands
+
+| Command | Description |
+|---------|-------------|
+| `/tg-status` | Show router status, session count, uptime |
+| `/tg-test` | Send a test message to Telegram |
+| `/tg-enable` | Enable Telegram notifications |
+| `/tg-disable` | Disable Telegram notifications temporarily |
+
+### Status Bar
+
+The extension shows connection status in pi's footer:
+- 📱 Telegram (green) - Connected
+- 📱 Telegram ← (accent) - Receiving message
+- 📱 Telegram (dim) - Offline or disabled
+- 📱 Telegram (red) - Error
+
 ## Environment Variables
 
 ### Router
@@ -83,6 +108,16 @@ Once both router and extension are running:
 | `PI_TG_ROUTER` | No | `http://127.0.0.1:8711` | Router URL |
 | `PI_TG_NOTIFY_DELAY_MS` | No | `120000` | Delay before sending notification (ms) |
 | `PI_TG_LABEL` | No | session name | Custom label for this session |
+
+## Router API
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/health` | GET | Health check - returns `{ ok, sessions, uptime }` |
+| `/sessions` | GET | List active sessions |
+| `/register` | POST | Register a session (used by extension) |
+| `/notify` | POST | Send notification to Telegram |
+| `/typing` | POST | Send typing indicator |
 
 ## Multiple Sessions
 
