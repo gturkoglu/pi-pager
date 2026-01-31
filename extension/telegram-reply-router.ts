@@ -124,6 +124,15 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	async function sendTypingIndicator(): Promise<void> {
+		if (!isEnabled) return;
+		try {
+			await fetch(`${ROUTER_BASE}/typing`, { method: "POST" });
+		} catch {
+			// ignore - typing indicator is best-effort
+		}
+	}
+
 	// Commands
 	pi.registerCommand("tg-status", {
 		description: "Show Telegram router status",
@@ -270,6 +279,11 @@ export default function (pi: ExtensionAPI) {
 
 		// Best-effort: associate prompt with last input source.
 		lastPromptSource = lastInputText.trim() === lastPrompt.trim() ? lastInputSource : lastPromptSource;
+
+		// Send typing indicator if input came from Telegram
+		if (lastInputSource === "extension") {
+			await sendTypingIndicator();
+		}
 	});
 
 	pi.on("session_shutdown", async () => {

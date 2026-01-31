@@ -78,6 +78,10 @@ interface NotifyPayload {
 	text?: string;
 }
 
+interface TypingPayload {
+	sessionKey?: string;
+}
+
 const sessions = new Map<string, SessionInfo>();
 
 function msgKey(chatId: number, messageId: number): string {
@@ -289,6 +293,21 @@ Bun.serve({
 			return new Response(JSON.stringify({ ok: true, sessions: list }), {
 				headers: { "content-type": "application/json" },
 			});
+		}
+
+		// Send typing indicator
+		if (req.method === "POST" && url.pathname === "/typing") {
+			try {
+				await tgCall("sendChatAction", { chat_id: CHAT_ID, action: "typing" });
+				return new Response(JSON.stringify({ ok: true }), {
+					headers: { "content-type": "application/json" },
+				});
+			} catch (err) {
+				return new Response(JSON.stringify({ ok: false, error: String(err) }), {
+					status: 500,
+					headers: { "content-type": "application/json" },
+				});
+			}
 		}
 
 		if (req.method === "POST" && url.pathname === "/register") {
