@@ -16,6 +16,7 @@ const ROUTER_PORT = Number(process.env.TG_ROUTER_PORT || "8711");
 // Telegram has a hard message limit (~4096 chars). We keep the quoted prompt short.
 const PROMPT_MAX_LINES = Number(process.env.TG_PROMPT_MAX_LINES || "12");
 const PROMPT_MAX_CHARS = Number(process.env.TG_PROMPT_MAX_CHARS || "800");
+const TG_MESSAGE_MAX_CHARS = 4000; // Leave some margin from 4096 limit
 
 // Reply-routing map TTL (keeps tg-router-state.json from growing forever)
 const MSGMAP_TTL_DAYS = Number(process.env.TG_MSGMAP_TTL_DAYS || "30");
@@ -204,6 +205,36 @@ function stripPromptEcho(assistantText: string, prompt: string): string {
 	return rest.length > 0 ? rest : original;
 }
 
+function splitMessage(text: string, maxLen = TG_MESSAGE_MAX_CHARS): string[] {
+	if (text.length <= maxLen) return [text];
+
+	const chunks: string[] = [];
+	let remaining = text;
+
+	while (remaining.length > 0) {
+		if (remaining.length <= maxLen) {
+			chunks.push(remaining);
+			break;
+		}
+
+		// Try to split at a newline
+		let splitAt = remaining.lastIndexOf("\n", maxLen);
+		if (splitAt < maxLen * 0.3) {
+			// No good newline found, try space
+			splitAt = remaining.lastIndexOf(" ", maxLen);
+		}
+		if (splitAt < maxLen * 0.3) {
+			// No good split point, force split
+			splitAt = maxLen;
+		}
+
+		chunks.push(remaining.slice(0, splitAt).trimEnd());
+		remaining = remaining.slice(splitAt).trimStart();
+	}
+
+	return chunks;
+}
+
 async function sendToTelegramMarkdownV2(text: string): Promise<TelegramMessage> {
 	return tgCall<TelegramMessage>("sendMessage", {
 		chat_id: CHAT_ID,
@@ -268,13 +299,37 @@ Bun.serve({
 			const quote = prompt ? `${quoteMarkdownV2(prompt)}\n\n` : "";
 
 			const assistantText = stripPromptEcho(body.text, promptRaw);
-			const msgText = `${header}\n\n${quote}${escapeMarkdownV2(assistantText)}`;
-			const msg = await sendToTelegramMarkdownV2(msgText);
-			const key = msgKey(CHAT_ID, msg.message_id);
-			state.msgMap[key] = { sessionKey: body.sessionKey, ts: Date.now() };
+			const escapedText = escapeMarkdownV2(assistantText);
+			
+			// Split long messages
+			const chunks = splitMessage(escapedText);
+			let firstMsgId: number | null = null;
+
+			for (let i = 0; i < chunks.length; i++) {
+				const isFirst = i === 0;
+				const isLast = i === chunks.length - 1;
+				const partIndicator = chunks.length > 1 ? `\n\n_\\(${i + 1}/${chunks.length}\\)_` : "";
+				
+				let msgText: string;
+				if (isFirst) {
+					msgText = `${header}\n\n${quote}${chunks[i]}${isLast ? "" : partIndicator}`;
+				} else {
+					msgText = `${chunks[i]}${isLast ? "" : partIndicator}`;
+				}
+
+				const msg = await sendToTelegramMarkdownV2(msgText);
+				if (isFirst) {
+					firstMsgId = msg.message_id;
+				}
+			}
+
+			if (firstMsgId) {
+				const key = msgKey(CHAT_ID, firstMsgId);
+				state.msgMap[key] = { sessionKey: body.sessionKey, ts: Date.now() };
+			}
 			pruneExpiredMsgMap(state);
 			await saveState(state);
-			return new Response(JSON.stringify({ ok: true, telegramMessageId: msg.message_id }), {
+			return new Response(JSON.stringify({ ok: true, telegramMessageId: firstMsgId }), {
 				headers: { "content-type": "application/json" },
 			});
 		}
