@@ -56,6 +56,40 @@ export default function (pi: ExtensionAPI) {
 	let lastTerminalInputAt = 0;
 	let pendingNotifyTimer: NodeJS.Timeout | null = null;
 
+	// Status bar state
+	let currentCtx: { ui: { setStatus: (key: string, text: string | undefined) => void; theme: { fg: (color: string, text: string) => string } }; hasUI: boolean } | null = null;
+	let isConnected = false;
+
+	function updateStatus(status: "connected" | "disconnected" | "error" | "receiving") {
+		if (!currentCtx?.hasUI) return;
+		const { ui } = currentCtx;
+		const theme = ui.theme;
+
+		switch (status) {
+			case "connected":
+				isConnected = true;
+				ui.setStatus("telegram", theme.fg("success", "📱 Telegram"));
+				break;
+			case "disconnected":
+				isConnected = false;
+				ui.setStatus("telegram", theme.fg("dim", "📱 Telegram (offline)"));
+				break;
+			case "error":
+				isConnected = false;
+				ui.setStatus("telegram", theme.fg("error", "📱 Telegram (error)"));
+				break;
+			case "receiving":
+				ui.setStatus("telegram", theme.fg("accent", "📱 Telegram ←"));
+				// Reset to connected after a short delay
+				setTimeout(() => {
+					if (isConnected && currentCtx?.hasUI) {
+						ui.setStatus("telegram", theme.fg("success", "📱 Telegram"));
+					}
+				}, 1000);
+				break;
+		}
+	}
+
 	pi.on("input", async (event) => {
 		const e = event as { text?: unknown; source?: unknown };
 		lastInputText = typeof e.text === "string" ? e.text : "";
@@ -73,6 +107,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		// Store context for status updates
+		currentCtx = ctx;
+
 		const sessionFile = ctx.sessionManager.getSessionFile() ?? `ephemeral:${process.pid}`;
 		sessionKey = sha1(sessionFile);
 
@@ -103,6 +140,9 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+			// Show receiving indicator
+			updateStatus("receiving");
+
 			let deliverAs: "followUp" | "steer" = "followUp";
 			let text = rawText;
 			if (rawText.startsWith("!")) {
@@ -125,7 +165,12 @@ export default function (pi: ExtensionAPI) {
 		}
 		const callbackUrl = `http://127.0.0.1:${addr.port}`;
 
-		await postJson(`${ROUTER_BASE}/register`, { sessionKey, callbackUrl, label });
+		try {
+			await postJson(`${ROUTER_BASE}/register`, { sessionKey, callbackUrl, label });
+			updateStatus("connected");
+		} catch {
+			updateStatus("error");
+		}
 	});
 
 	pi.on("before_agent_start", async (event) => {
@@ -138,12 +183,17 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		if (pendingNotifyTimer) {
+			clearTimeout(pendingNotifyTimer);
+			pendingNotifyTimer = null;
+		}
 		try {
 			server?.close();
 		} catch {
 			// ignore
 		}
 		server = null;
+		currentCtx = null;
 	});
 
 	pi.on("agent_end", async (event) => {
@@ -165,8 +215,9 @@ export default function (pi: ExtensionAPI) {
 			};
 			try {
 				await postJson(`${ROUTER_BASE}/notify`, payload);
+				// Keep connected status (notification sent successfully)
 			} catch {
-				// ignore
+				updateStatus("error");
 			}
 		}, delay);
 	});
