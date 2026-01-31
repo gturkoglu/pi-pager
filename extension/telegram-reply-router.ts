@@ -60,8 +60,9 @@ export default function (pi: ExtensionAPI) {
 	let currentCtx: { ui: { setStatus: (key: string, text: string | undefined) => void; notify: (message: string, type: "info" | "warning" | "error") => void; theme: { fg: (color: string, text: string) => string } }; hasUI: boolean } | null = null;
 	let isConnected = false;
 	let lastErrorNotifyAt = 0;
+	let isEnabled = true;
 
-	function updateStatus(status: "connected" | "disconnected" | "error" | "receiving", showNotify = false) {
+	function updateStatus(status: "connected" | "disconnected" | "error" | "receiving" | "disabled", showNotify = false) {
 		if (!currentCtx?.hasUI) return;
 		const { ui } = currentCtx;
 		const theme = ui.theme;
@@ -93,8 +94,91 @@ export default function (pi: ExtensionAPI) {
 					}
 				}, 1000);
 				break;
+			case "disabled":
+				ui.setStatus("telegram", theme.fg("dim", "📱 Telegram (disabled)"));
+				break;
 		}
 	}
+
+	async function checkHealth(): Promise<{ ok: boolean; sessions?: number; uptime?: number }> {
+		try {
+			const res = await fetch(`${ROUTER_BASE}/health`);
+			if (!res.ok) return { ok: false };
+			return await res.json() as { ok: boolean; sessions?: number; uptime?: number };
+		} catch {
+			return { ok: false };
+		}
+	}
+
+	async function sendTestMessage(): Promise<boolean> {
+		try {
+			await postJson(`${ROUTER_BASE}/notify`, {
+				sessionKey,
+				label: sessionLabel,
+				prompt: "",
+				text: "🧪 Test message from pi-pager",
+			});
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	// Commands
+	pi.registerCommand("tg-status", {
+		description: "Show Telegram router status",
+		handler: async (_args, ctx) => {
+			const health = await checkHealth();
+			if (health.ok) {
+				const uptime = health.uptime ? `${Math.floor(health.uptime / 60)}m` : "?";
+				ctx.ui.notify(`Router: online | Sessions: ${health.sessions ?? 0} | Uptime: ${uptime} | Enabled: ${isEnabled}`, "info");
+				updateStatus("connected");
+			} else {
+				ctx.ui.notify("Router: offline", "error");
+				updateStatus("error");
+			}
+		},
+	});
+
+	pi.registerCommand("tg-test", {
+		description: "Send a test message to Telegram",
+		handler: async (_args, ctx) => {
+			if (!isEnabled) {
+				ctx.ui.notify("Telegram is disabled. Use /tg-enable first.", "warning");
+				return;
+			}
+			const ok = await sendTestMessage();
+			if (ok) {
+				ctx.ui.notify("Test message sent to Telegram", "info");
+			} else {
+				ctx.ui.notify("Failed to send test message", "error");
+				updateStatus("error", true);
+			}
+		},
+	});
+
+	pi.registerCommand("tg-enable", {
+		description: "Enable Telegram notifications",
+		handler: async (_args, ctx) => {
+			isEnabled = true;
+			const health = await checkHealth();
+			if (health.ok) {
+				updateStatus("connected");
+				ctx.ui.notify("Telegram enabled", "info");
+			} else {
+				updateStatus("error", true);
+			}
+		},
+	});
+
+	pi.registerCommand("tg-disable", {
+		description: "Disable Telegram notifications",
+		handler: async (_args, ctx) => {
+			isEnabled = false;
+			updateStatus("disabled");
+			ctx.ui.notify("Telegram disabled", "info");
+		},
+	});
 
 	pi.on("input", async (event) => {
 		const e = event as { text?: unknown; source?: unknown };
@@ -203,6 +287,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_end", async (event) => {
+		if (!isEnabled) return;
+
 		const text = extractTextFromAgentEnd(event);
 		if (!text) return;
 
@@ -212,6 +298,7 @@ export default function (pi: ExtensionAPI) {
 
 		const delay = Number.isNaN(NOTIFY_DELAY_MS) ? 0 : NOTIFY_DELAY_MS;
 		pendingNotifyTimer = setTimeout(async () => {
+			if (!isEnabled) return;
 			if (Date.now() - lastTerminalInputAt < delay) return;
 			const payload = {
 				sessionKey,
