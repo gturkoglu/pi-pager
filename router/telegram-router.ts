@@ -266,6 +266,31 @@ Bun.serve({
 	port: ROUTER_PORT,
 	async fetch(req) {
 		const url = new URL(req.url);
+
+		// Health check endpoint
+		if (req.method === "GET" && url.pathname === "/health") {
+			return new Response(JSON.stringify({ 
+				ok: true, 
+				sessions: sessions.size,
+				uptime: Math.floor(process.uptime()),
+			}), {
+				headers: { "content-type": "application/json" },
+			});
+		}
+
+		// List active sessions
+		if (req.method === "GET" && url.pathname === "/sessions") {
+			const list = [...sessions.entries()].map(([key, info]) => ({
+				key,
+				label: info.label,
+				lastSeen: info.lastSeen,
+				age: Math.floor((Date.now() - info.lastSeen) / 1000),
+			}));
+			return new Response(JSON.stringify({ ok: true, sessions: list }), {
+				headers: { "content-type": "application/json" },
+			});
+		}
+
 		if (req.method === "POST" && url.pathname === "/register") {
 			const body = (await req.json()) as RegisterPayload;
 			if (!body.sessionKey || !body.callbackUrl) {
