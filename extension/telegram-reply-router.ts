@@ -1,0 +1,173 @@
+import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import crypto from "node:crypto";
+import http from "node:http";
+import path from "node:path";
+
+const ROUTER_BASE = process.env.PI_TG_ROUTER || "http://127.0.0.1:8711";
+const NOTIFY_DELAY_MS = Number(process.env.PI_TG_NOTIFY_DELAY_MS || "120000");
+
+interface InboundPayload {
+	text?: string;
+	telegram?: {
+		chatId?: number;
+		messageId?: number;
+		replyToMessageId?: number | null;
+	};
+}
+
+function sha1(value: string): string {
+	return crypto.createHash("sha1").update(value).digest("hex");
+}
+
+function extractTextFromAgentEnd(event: unknown): string {
+	if (!event || typeof event !== "object") return "";
+	const record = event as { messages?: Array<{ content?: Array<{ type?: string; text?: string }> }> };
+	const messages = record.messages ?? [];
+	const parts: string[] = [];
+	for (const msg of messages) {
+		for (const chunk of msg.content ?? []) {
+			if (chunk.type === "text" && typeof chunk.text === "string") {
+				parts.push(chunk.text);
+			}
+		}
+	}
+	return parts.join("\n").trim();
+}
+
+async function postJson(url: string, payload: unknown): Promise<void> {
+	const res = await fetch(url, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(payload),
+	});
+	if (!res.ok) {
+		throw new Error(`POST ${url} failed: ${res.status}`);
+	}
+}
+
+export default function (pi: ExtensionAPI) {
+	let sessionKey = "unknown";
+	let sessionLabel = "session";
+	let lastPrompt = "";
+	let lastPromptSource: "interactive" | "rpc" | "extension" = "interactive";
+	let lastInputText = "";
+	let lastInputSource: "interactive" | "rpc" | "extension" = "interactive";
+	let server: http.Server | null = null;
+	let lastTerminalInputAt = 0;
+	let pendingNotifyTimer: NodeJS.Timeout | null = null;
+
+	pi.on("input", async (event) => {
+		const e = event as { text?: unknown; source?: unknown };
+		lastInputText = typeof e.text === "string" ? e.text : "";
+		lastInputSource =
+			e.source === "rpc" || e.source === "extension" || e.source === "interactive" ? e.source : "interactive";
+
+		// Only treat *terminal* input as activity that should suppress delayed Telegram notifications.
+		if (lastInputSource === "interactive") {
+			lastTerminalInputAt = Date.now();
+			if (pendingNotifyTimer) {
+				clearTimeout(pendingNotifyTimer);
+				pendingNotifyTimer = null;
+			}
+		}
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		const sessionFile = ctx.sessionManager.getSessionFile() ?? `ephemeral:${process.pid}`;
+		sessionKey = sha1(sessionFile);
+
+		const envLabel = (process.env.PI_TG_LABEL || "").trim();
+		const fromSessionManager = (ctx.sessionManager.getSessionName() || "").trim();
+		const fromPi = (pi.getSessionName() || "").trim();
+		const cwdBase = path.basename(ctx.cwd || "").trim();
+
+		sessionLabel = (envLabel || fromSessionManager || fromPi || cwdBase || "session").replace(/\s+/g, " ").trim();
+		if (sessionLabel.length > 40) sessionLabel = sessionLabel.slice(0, 40);
+
+		const label = sessionLabel;
+
+		server = http.createServer(async (req, res) => {
+			if (req.method !== "POST" || req.url !== "/inbound") {
+				res.writeHead(404);
+				res.end();
+				return;
+			}
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const body = Buffer.concat(chunks).toString("utf8");
+			const payload = (body ? JSON.parse(body) : {}) as InboundPayload;
+			const rawText = (payload.text ?? "").trim();
+			if (!rawText) {
+				res.writeHead(400, { "content-type": "application/json" });
+				res.end(JSON.stringify({ ok: false, error: "empty text" }));
+				return;
+			}
+
+			let deliverAs: "followUp" | "steer" = "followUp";
+			let text = rawText;
+			if (rawText.startsWith("!")) {
+				deliverAs = "steer";
+				text = rawText.slice(1).trim();
+			}
+			pi.sendUserMessage(text, { deliverAs });
+
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({ ok: true }));
+		});
+
+		await new Promise<void>((resolve) => {
+			server?.listen(0, "127.0.0.1", () => resolve());
+		});
+
+		const addr = server.address();
+		if (!addr || typeof addr === "string") {
+			throw new Error("bad server address");
+		}
+		const callbackUrl = `http://127.0.0.1:${addr.port}`;
+
+		await postJson(`${ROUTER_BASE}/register`, { sessionKey, callbackUrl, label });
+	});
+
+	pi.on("before_agent_start", async (event) => {
+		// Remember the prompt for Telegram notification formatting.
+		const e = event as { prompt?: unknown };
+		lastPrompt = typeof e.prompt === "string" ? e.prompt : "";
+
+		// Best-effort: associate prompt with last input source.
+		lastPromptSource = lastInputText.trim() === lastPrompt.trim() ? lastInputSource : lastPromptSource;
+	});
+
+	pi.on("session_shutdown", async () => {
+		try {
+			server?.close();
+		} catch {
+			// ignore
+		}
+		server = null;
+	});
+
+	pi.on("agent_end", async (event) => {
+		const text = extractTextFromAgentEnd(event);
+		if (!text) return;
+
+		if (pendingNotifyTimer) {
+			clearTimeout(pendingNotifyTimer);
+		}
+
+		const delay = Number.isNaN(NOTIFY_DELAY_MS) ? 0 : NOTIFY_DELAY_MS;
+		pendingNotifyTimer = setTimeout(async () => {
+			if (Date.now() - lastTerminalInputAt < delay) return;
+			const payload = {
+				sessionKey,
+				label: sessionLabel,
+				prompt: lastPrompt,
+				text,
+			};
+			try {
+				await postJson(`${ROUTER_BASE}/notify`, payload);
+			} catch {
+				// ignore
+			}
+		}, delay);
+	});
+}

@@ -1,0 +1,13 @@
+{
+  "name": "pi-pager",
+  "version": "0.1.0",
+  "description": "Send Pi sessions to Telegram, route replies back",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "pi": {
+    "extensions": ["./extension"]
+  },
+  "scripts": {
+    "router": "bun run ./router/telegram-router.ts"
+  }
+}

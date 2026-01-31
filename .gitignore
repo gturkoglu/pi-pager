@@ -1,0 +1,4 @@
+node_modules/
+*.log
+.env
+tg-router-state.json
